@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import Darwin
 import QuartzCore
 
 /// Rasterizes the character grid once per pose. Desktop windows only move
@@ -336,14 +337,17 @@ final class SharkArtwork {
         let amplitude = species.swimming.tailFlex * (projection == .overhead ? 1 : 0.26)
         let start = species == .thresher ? 0.71 : 0.62
         let length = species == .thresher ? 1.87 : 1.73
-        let t = min(max((start - point.x) / length, 0), 1)
-        let wave = phase - 4.35 * t
+        let x = Double(point.x)
+        let y = Double(point.y)
+        let t = min(max((start - x) / length, 0), 1)
+        let wave = Double(phase) - 4.35 * t
         let strength = t * t * (0.49 + 0.51 * t)
-        let displacement = amplitude * strength * sin(wave)
-        let slope = amplitude * (4.35 * strength * cos(wave) - (0.98 * t + 1.53 * t * t) * sin(wave)) / length
-        let rotation = atan(slope) * (projection == .overhead ? 0.66 : 0.38)
-        return CGPoint(x: point.x - sin(rotation) * point.y,
-                       y: displacement + cos(rotation) * point.y)
+        let sway = Darwin.sin(wave)
+        let displacement = amplitude * strength * sway
+        let slope = amplitude * (4.35 * strength * Darwin.cos(wave) - (0.98 * t + 1.53 * t * t) * sway) / length
+        let rotation = Darwin.atan(slope) * (projection == .overhead ? 0.66 : 0.38)
+        return CGPoint(x: x - Darwin.sin(rotation) * y,
+                       y: displacement + Darwin.cos(rotation) * y)
     }
 
     private func gillRow(for species: SharkSpecies) -> CGFloat {
