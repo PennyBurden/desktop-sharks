@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using Microsoft.Win32;
 
 namespace DesktopSharks;
 
 internal static class Program
 {
+    private const string SettingsRequest = @"Local\DesktopSharks.OpenSettings";
+
     [STAThread]
     private static void Main()
     {
@@ -12,11 +15,19 @@ internal static class Program
         using var instance = new Mutex(true, @"Local\DesktopSharks", out var first);
         if (!first)
         {
-            MessageBox.Show("桌面鲨鱼已在任务栏通知区域运行。", "桌面鲨鱼",
-                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (EventWaitHandle.TryOpenExisting(SettingsRequest, out var request))
+            {
+                using (request) request.Set();
+            }
+            else
+            {
+                MessageBox.Show("桌面鲨鱼已在任务栏通知区域运行。", "桌面鲨鱼",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             return;
         }
-        using var aquarium = new Aquarium();
+        using var settingsRequest = new EventWaitHandle(false, EventResetMode.AutoReset, SettingsRequest);
+        using var aquarium = new Aquarium(settingsRequest);
         Application.Run(aquarium);
     }
 }
@@ -28,6 +39,7 @@ internal sealed class Aquarium : ApplicationContext
     private readonly SharkRenderer renderer = new(new MaskAtlas());
     private readonly Control dispatcher = new();
     private readonly FrameClock frameClock;
+    private readonly RegisteredWaitHandle settingsListener;
     private readonly NotifyIcon tray;
     private readonly Icon? icon;
     private readonly ContextMenuStrip trayMenu = new();
@@ -39,9 +51,11 @@ internal sealed class Aquarium : ApplicationContext
     private DesktopLayer? layer;
     private SettingsForm? settings;
     private bool refreshing, paused, exiting, disposed, dirty, settingsSaved = true;
+    private bool sessionActive = true;
 
-    public Aquarium()
+    public Aquarium(EventWaitHandle settingsRequest)
     {
+        var firstLaunch = !store.HasSavedSettings;
         configuration = store.Load();
         _ = dispatcher.Handle;
         frameClock = new FrameClock(dispatcher, PaintFrame);
@@ -56,8 +70,43 @@ internal sealed class Aquarium : ApplicationContext
         tray.MouseClick += (_, args) => { if (args.Button == MouseButtons.Left) OpenSettings(); };
         update.Tick += async (_, _) => await RefreshDesktop();
         save.Tick += (_, _) => SaveSettings();
+        settingsListener = ThreadPool.RegisterWaitForSingleObject(settingsRequest, (_, _) => Post(OpenSettings),
+                                                                null, Timeout.Infinite, executeOnlyOnce: false);
+        SystemEvents.SessionSwitch += SessionChanged;
         update.Start();
-        dispatcher.BeginInvoke((Action)(async () => await RefreshDesktop()));
+        Post(async () =>
+        {
+            if (firstLaunch)
+            {
+                OpenSettings();
+                dirty = true;
+                SaveSettings();
+            }
+            await RefreshDesktop();
+        });
+    }
+
+    private void Post(Action action)
+    {
+        try
+        {
+            dispatcher.BeginInvoke((Action)(() => { if (!exiting) action(); }));
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private void SessionChanged(object sender, SessionSwitchEventArgs args)
+    {
+        if (args.Reason is not (SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)) return;
+        var active = args.Reason == SessionSwitchReason.SessionUnlock;
+        Post(() =>
+        {
+            if (sessionActive == active) return;
+            sessionActive = active;
+            foreach (var surface in surfaces) surface.ResetAnimationTiming();
+            AdjustClock();
+            ReportStatus();
+        });
     }
 
     private void OpenSettings()
@@ -80,7 +129,7 @@ internal sealed class Aquarium : ApplicationContext
         save.Stop();
         save.Start();
         AdjustClock();
-        DrawStill();
+        if (paused) DrawStill();
         ReportStatus();
     }
 
@@ -104,7 +153,7 @@ internal sealed class Aquarium : ApplicationContext
 
     private async Task RefreshDesktop()
     {
-        if (exiting) return;
+        if (exiting || !sessionActive) return;
         var displays = DesktopDisplay.GetAll();
         var activeLayer = layer?.IsAlive == true ? layer : DesktopLayer.Find();
         if (layer != activeLayer)
@@ -131,18 +180,28 @@ internal sealed class Aquarium : ApplicationContext
         ReportVisibility();
         AdjustClock();
         ReportStatus();
-        if (refreshing || surfaces.Count == 0 || configuration.Total == 0) return;
+        if (refreshing || configuration.Total == 0 || surfaces.All(surface => surface.Covered)) return;
 
-        var current = surfaces.ToDictionary(surface => surface.Display, surface => surface.LastWallpaper);
+        var observedAt = uptime.Elapsed.TotalSeconds;
+        var current = surfaces.ToDictionary(surface => surface.Display,
+                                            surface => (surface.LastWallpaper, surface.NextWallpaperRetry));
         refreshing = true;
         try
         {
             var updated = await Task.Run(() => Wallpaper.Read(current.Keys.ToArray())
-                .Where(wallpaper => current[wallpaper.Display] != wallpaper)
+                .Where(wallpaper =>
+                {
+                    var previous = current[wallpaper.Display];
+                    return previous.LastWallpaper != wallpaper || observedAt >= previous.NextWallpaperRetry;
+                })
                 .Select(wallpaper => (Wallpaper: wallpaper, Characters: CharacterField.Build(wallpaper))).ToArray());
-            if (exiting) return;
+            if (exiting || !sessionActive || configuration.Total == 0) return;
+            var appliedAt = uptime.Elapsed.TotalSeconds;
             foreach (var (wallpaper, characters) in updated)
-                surfaces.FirstOrDefault(surface => surface.Display == wallpaper.Display)?.SetWallpaper(wallpaper, characters);
+            {
+                var surface = surfaces.FirstOrDefault(surface => surface.Display == wallpaper.Display);
+                surface?.SetWallpaper(wallpaper, characters, appliedAt);
+            }
             if (paused && updated.Length > 0) DrawStill();
         }
         catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException
@@ -153,7 +212,11 @@ internal sealed class Aquarium : ApplicationContext
         finally
         {
             refreshing = false;
-            if (!exiting) ReportStatus();
+            if (!exiting)
+            {
+                AdjustClock();
+                ReportStatus();
+            }
         }
     }
 
@@ -162,35 +225,45 @@ internal sealed class Aquarium : ApplicationContext
         var foreground = Native.GetForegroundWindow();
         Native.Rect frame = default;
         var coveringWindow = layer != null && !layer.Contains(foreground)
-                             && Native.GetWindowRect(foreground, out frame);
+                             && Native.TryGetOpaqueWindowBounds(foreground, out frame);
+        var maximized = coveringWindow && Native.IsZoomed(foreground);
         foreach (var surface in surfaces)
         {
-            var intersection = Rectangle.Intersect(surface.Display.Bounds, frame.Bounds);
-            surface.Covered = coveringWindow && intersection.Width >= surface.Display.Bounds.Width - 2
-                              && intersection.Height >= surface.Display.Bounds.Height - 2;
+            var bounds = surface.Display.Bounds;
+            var workArea = maximized ? Screen.FromRectangle(bounds).WorkingArea : bounds;
+            surface.SetCovered(coveringWindow && DesktopCoverage.IsCovered(bounds, workArea, frame.Bounds, maximized));
         }
     }
 
     private void AdjustClock()
     {
-        var rate = paused || configuration.Total == 0 ? 0
-            : surfaces.Where(surface => !surface.Covered).Select(surface => surface.Display.RefreshRate)
+        var now = uptime.Elapsed.TotalSeconds;
+        var rate = !sessionActive || paused || configuration.Total == 0 ? 0
+            : surfaces.Where(surface => surface.CanAnimate(now))
+                      .Select(surface => surface.Display.RefreshRate)
                       .DefaultIfEmpty(0).Max();
         frameClock.SetRate(Math.Clamp(rate, 0, 240));
     }
 
     private void PaintFrame()
     {
-        if (exiting || paused || configuration.Total == 0 || layer == null) return;
+        if (exiting || !sessionActive || paused || configuration.Total == 0 || layer == null) return;
         var now = uptime.Elapsed.TotalSeconds;
         Point? cursor = configuration.CursorAvoidance && Native.GetCursorPos(out var point)
                      && layer.Contains(Native.WindowFromPoint(point)) ? new Point(point.X, point.Y) : null;
+        var needsRetry = false;
         foreach (var surface in surfaces)
-            if (!surface.Covered) surface.Render(renderer, now, cursor, animated: true);
+        {
+            if (!surface.CanAnimate(now)) continue;
+            surface.Render(renderer, now, cursor, animated: true);
+            needsRetry |= !surface.Presenting;
+        }
+        if (needsRetry) AdjustClock();
     }
 
     private void DrawStill()
     {
+        if (!sessionActive) return;
         var now = uptime.Elapsed.TotalSeconds;
         foreach (var surface in surfaces)
             surface.Render(renderer, now, null, animated: false);
@@ -224,8 +297,10 @@ internal sealed class Aquarium : ApplicationContext
         {
             disposed = true;
             exiting = true;
+            SystemEvents.SessionSwitch -= SessionChanged;
+            settingsListener.Unregister(null);
             update.Stop();
-            save.Stop();
+            SaveSettings();
             frameClock.Dispose();
             foreach (var surface in surfaces) surface.Dispose();
             renderer.Dispose();

@@ -41,18 +41,19 @@ final class SharkMenu: NSObject {
             button.toolTip = "打开桌面鲨鱼设置"
             button.setAccessibilityLabel("桌面鲨鱼")
             button.target = self
-            button.action = #selector(openSettings(_:))
+            button.action = #selector(openSettings)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification,
                                                object: nil)
     }
 
-    @objc private func openSettings(_ sender: NSStatusBarButton) {
+    @objc func openSettings() {
+        let sender = item.button
         let pointer = NSEvent.mouseLocation
         let pointingScreen = NSScreen.screens.first { $0.frame.contains(pointer) }
         let windowScreen = settingsWindow.isVisible ? settingsWindow.screen : nil
-        if let screen = windowScreen ?? sender.window?.screen ?? pointingScreen ?? NSScreen.main {
+        if let screen = windowScreen ?? sender?.window?.screen ?? pointingScreen ?? NSScreen.main {
             fitWindow(to: screen)
         }
         if #available(macOS 14, *) {
@@ -172,7 +173,7 @@ private struct SharkControls: View {
 
     private var footer: some View {
         VStack(spacing: 10) {
-            performance
+            PerformanceReadout(metrics: settings.animationMetrics, isPaused: settings.isPaused)
             HStack {
                 Button {
                     settings.isPaused.toggle()
@@ -260,25 +261,6 @@ private struct SharkControls: View {
         }
     }
 
-    private var performance: some View {
-        let status = settings.animationStatus
-        let state = settings.isPaused ? "已暂停" : status?.framesPerSecond.map({ "动画 \($0) FPS" }) ?? "等待桌面显示"
-        return HStack(spacing: 4) {
-            Image(systemName: "speedometer")
-                .accessibilityHidden(true)
-            Text(state)
-                .monospacedDigit()
-            Spacer()
-            if let status {
-                Text("屏幕 \(status.refreshRate) Hz")
-                    .monospacedDigit()
-            }
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
-        .help("动画帧率取最近约一秒内提交的画面数")
-    }
-
     private func speciesRow(_ species: SharkSpecies) -> some View {
         let count = settings.configuration[species]
         return HStack(spacing: 7) {
@@ -320,6 +302,30 @@ private struct SharkControls: View {
             species == .hammerhead ? accent.opacity(0.075) : .clear,
             in: RoundedRectangle(cornerRadius: 7)
         )
+    }
+}
+
+private struct PerformanceReadout: View {
+    @ObservedObject var metrics: AnimationMetrics
+    let isPaused: Bool
+
+    var body: some View {
+        let status = metrics.status
+        let state = isPaused ? "已暂停" : status?.framesPerSecond.map({ "动画 \($0) FPS" }) ?? "等待桌面显示"
+        HStack(spacing: 4) {
+            Image(systemName: "speedometer")
+                .accessibilityHidden(true)
+            Text(state)
+                .monospacedDigit()
+            Spacer()
+            if let status {
+                Text("屏幕 \(status.refreshRate) Hz")
+                    .monospacedDigit()
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .help("动画帧率取最近约一秒内提交的画面数")
     }
 }
 

@@ -208,6 +208,14 @@ enum DesktopCharacters {
     static let rowHeight: CGFloat = 8.5
     private static let alphabet = Array("..:::-==++**#%%@/|$02356789ABCDEFHJKMRSUWXY")
 
+    struct Texture {
+        let image: CGImage
+        fileprivate let frame: CGRect
+        fileprivate let scale: CGFloat
+        fileprivate let preview: Bool
+        fileprivate let lightInk: [Bool]
+    }
+
     private struct CharacterTile {
         let light: CGImage
         let dark: CGImage
@@ -226,9 +234,33 @@ enum DesktopCharacters {
 
     static func makeTexture(frame: CGRect, scale: CGFloat, wallpaper: DesktopWallpaper,
                             renderedImage: CGImage? = nil) -> CGImage? {
+        makeTexture(frame: frame, scale: scale, wallpaper: wallpaper, renderedImage: renderedImage,
+                    reusing: nil)?.image
+    }
+
+    static func makeTexture(frame: CGRect, scale: CGFloat, wallpaper: DesktopWallpaper,
+                            renderedImage: CGImage? = nil, reusing previous: Texture?) -> Texture? {
         let size = frame.size
-        guard size.width > 0, size.height > 0 else { return nil }
+        guard size.width > 0, size.height > 0, scale > 0 else { return nil }
         let map = WallpaperBrightness(wallpaper: wallpaper, displaySize: size, renderedImage: renderedImage)
+        let preview = wallpaper.requiresRenderedImage && renderedImage == nil
+        let columns = Int(floor(frame.minX / columnWidth))..<Int(ceil(frame.maxX / columnWidth))
+        let rows = Int(floor(frame.minY / rowHeight))..<Int(ceil(frame.maxY / rowHeight))
+        var lightInk: [Bool] = []
+        lightInk.reserveCapacity(rows.count * columns.count)
+        for row in rows {
+            let y = (CGFloat(row) * rowHeight - frame.minY + rowHeight / 2) / size.height
+            for column in columns {
+                let x = (CGFloat(column) * columnWidth - frame.minX + columnWidth / 2) / size.width
+                // Black and white have equal contrast at relative luminance 0.179.
+                lightInk.append(map.brightness(x: x, y: y) < 0.179)
+            }
+        }
+        if let previous, previous.frame == frame, previous.scale == scale, previous.preview == preview,
+           previous.lightInk == lightInk {
+            return previous
+        }
+
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         let pixelWidth = Int((size.width * scale).rounded(.up))
         let pixelHeight = Int((size.height * scale).rounded(.up))
@@ -241,7 +273,6 @@ enum DesktopCharacters {
         let tileWidth = Int((columnWidth * scale).rounded(.up))
         let tileHeight = Int((rowHeight * scale).rounded(.up))
         var tiles: [Character: CharacterTile] = [:]
-        let preview = wallpaper.requiresRenderedImage && renderedImage == nil
         for character in Set(alphabet) {
             var scalar = String(character).utf16.first!
             var glyph = CGGlyph()
@@ -254,28 +285,22 @@ enum DesktopCharacters {
             tiles[character] = CharacterTile(light: light, dark: dark)
         }
 
-        let firstColumn = Int(floor(frame.minX / columnWidth))
-        let lastColumn = Int(ceil(frame.maxX / columnWidth))
-        let firstRow = Int(floor(frame.minY / rowHeight))
-        let lastRow = Int(ceil(frame.maxY / rowHeight))
-        for row in firstRow..<lastRow {
+        for (rowIndex, row) in rows.enumerated() {
             let y = CGFloat(row) * rowHeight - frame.minY
             let bottom = (y * scale).rounded()
             let top = ((y + rowHeight) * scale).rounded()
-            for column in firstColumn..<lastColumn {
+            let offset = rowIndex * columns.count
+            for (columnIndex, column) in columns.enumerated() {
                 let x = CGFloat(column) * columnWidth - frame.minX
                 guard let tile = tiles[character(column: column, row: row)] else { continue }
-                // Choose the ink with the greater contrast against the wallpaper.
-                // Black and white have equal contrast at relative luminance 0.179.
-                let isDark = map.brightness(x: (x + columnWidth / 2) / size.width,
-                                            y: (y + rowHeight / 2) / size.height) < 0.179
                 let left = (x * scale).rounded()
                 let right = ((x + columnWidth) * scale).rounded()
                 let rect = CGRect(x: left, y: bottom, width: right - left, height: top - bottom)
-                image.draw(isDark ? tile.light : tile.dark, in: rect)
+                image.draw(lightInk[offset + columnIndex] ? tile.light : tile.dark, in: rect)
             }
         }
-        return image.makeImage()
+        guard let raster = image.makeImage() else { return nil }
+        return Texture(image: raster, frame: frame, scale: scale, preview: preview, lightInk: lightInk)
     }
 
     private static func tile(_ path: CGPath, onDark: Bool, strongerOutline: Bool, scale: CGFloat, width: Int,

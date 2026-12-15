@@ -11,7 +11,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>Desktop Sharks</Product>
     <Description>ASCII sharks for the Windows desktop</Description>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets/SharkMasks.bin.gz" LogicalName="SharkMasks.bin.gz" />

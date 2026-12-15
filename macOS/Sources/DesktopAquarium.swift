@@ -27,7 +27,7 @@ private final class DesktopSurface {
     private let pointer: DesktopPointer
     private var screen: NSScreen
     private let canvas = CALayer()
-    private var sharedField: CGImage?
+    private var sharedField: DesktopCharacters.Texture?
     private var requestedTexture: CharacterTexture?
     private var textureSequence = 0
     private var lastWallpaperSample: CFTimeInterval = -.infinity
@@ -100,6 +100,7 @@ private final class DesktopSurface {
     }
 
     func refreshWallpaper() {
+        guard !sprites.isEmpty else { return }
         let wallpaper = DesktopWallpaper(screen: screen, previous: requestedTexture?.wallpaper)
         let request = CharacterTexture(frame: screen.frame, scale: min(screen.backingScaleFactor, 2),
                                        wallpaper: wallpaper)
@@ -128,7 +129,7 @@ private final class DesktopSurface {
         if wallpaperStatus == .permissionRequired { wallpaperStatus = .reading }
 
         let now = CACurrentMediaTime()
-        guard !readingWallpaper, now - lastWallpaperSample >= 3.0 else { return }
+        guard isVisible, !readingWallpaper, now - lastWallpaperSample >= 3.0 else { return }
         lastWallpaperSample = now
         readingWallpaper = true
         let id = displayID
@@ -152,13 +153,15 @@ private final class DesktopSurface {
     private func buildCharacterField(_ request: CharacterTexture, from wallpaper: CGImage?) {
         textureSequence += 1
         let sequence = textureSequence
+        let previous = sharedField
         Self.textureQueue.async { [weak self] in
-            let image = DesktopCharacters.makeTexture(frame: request.frame, scale: request.scale,
-                                                       wallpaper: request.wallpaper, renderedImage: wallpaper)
+            let field = DesktopCharacters.makeTexture(frame: request.frame, scale: request.scale,
+                                                       wallpaper: request.wallpaper, renderedImage: wallpaper,
+                                                       reusing: previous)
             DispatchQueue.main.async { [weak self] in
                 guard let self, sequence == self.textureSequence else { return }
                 if wallpaper != nil {
-                    guard image != nil else {
+                    guard field != nil else {
                         self.wallpaperStatus = .unavailable
                         return
                     }
@@ -167,7 +170,9 @@ private final class DesktopSurface {
                         self.wallpaperStatus = .live
                     }
                 }
-                self.sharedField = image
+                let image = field?.image
+                guard self.sharedField?.image !== image else { return }
+                self.sharedField = field
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 for sprite in self.sprites.values { sprite.updateField(image) }
@@ -188,12 +193,20 @@ private final class DesktopSurface {
         }
         for shark in motion.fish where sprites[shark.id] == nil {
             let sprite = SharkSprite(species: shark.species)
-            sprite.updateField(sharedField)
+            sprite.updateField(sharedField?.image)
             sprites[shark.id] = sprite
             canvas.addSublayer(sprite.layer)
         }
         CATransaction.commit()
-        render()
+        if sprites.isEmpty {
+            if requestedTexture != nil {
+                requestedTexture = nil
+                sharedField = nil
+                textureSequence += 1
+            }
+            return
+        }
+        if clock == nil { render() }
     }
 
     func setAnimating(_ enabled: Bool) {
@@ -217,9 +230,9 @@ private final class DesktopSurface {
     private func advance(_ timestamp: CFTimeInterval) {
         let step = previousFrame.map { timestamp - $0 } ?? 1 / Double(refreshRate)
         previousFrame = timestamp
-        let windowFrame = window.frame
+        let windowFrame = screen.frame
         var mouse: CGPoint?
-        if cursorInteraction, let location = pointer.visiblePoint(), windowFrame.contains(location) {
+        if cursorInteraction, let location = pointer.visiblePoint(in: windowFrame) {
             mouse = CGPoint(x: location.x - windowFrame.minX, y: location.y - windowFrame.minY)
         }
         motion.advance(seconds: step, pointer: mouse)
@@ -307,6 +320,7 @@ final class DesktopAquarium: NSObject {
         workspace.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
+                self?.pointer.invalidate()
                 self?.pollWallpaper()
                 self?.refreshClocks()
             }.store(in: &observations)
@@ -321,6 +335,7 @@ final class DesktopAquarium: NSObject {
     }
 
     private func refreshDisplays() {
+        pointer.invalidate()
         let current = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, NSScreen)? in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
             else { return nil }

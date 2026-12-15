@@ -25,4 +25,9 @@ private final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         aquarium = DesktopAquarium(settings: settings, artwork: artwork)
         menu = SharkMenu(settings: settings, artwork: artwork)
     }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        menu?.openSettings()
+        return false
+    }
 }

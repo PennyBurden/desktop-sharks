@@ -101,6 +101,11 @@ struct AnimationStatus: Equatable {
     let framesPerSecond: Int?
 }
 
+@MainActor
+final class AnimationMetrics: ObservableObject {
+    @Published var status: AnimationStatus?
+}
+
 enum WallpaperSamplingStatus {
     case staticImage
     case permissionRequired
@@ -127,8 +132,13 @@ final class SchoolSettings: ObservableObject {
     private let preferences: UserDefaults
     @Published private(set) var configuration: SchoolConfiguration
     @Published var isPaused = false
-    @Published var animationStatus: AnimationStatus?
     @Published var wallpaperSamplingStatus: WallpaperSamplingStatus?
+    let animationMetrics = AnimationMetrics()
+
+    var animationStatus: AnimationStatus? {
+        get { animationMetrics.status }
+        set { animationMetrics.status = newValue }
+    }
 
     init(preferences: UserDefaults = .standard) {
         self.preferences = preferences

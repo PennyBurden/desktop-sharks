@@ -16,8 +16,9 @@ internal sealed class DesktopSurface(DesktopDisplay display, DesktopLayer layer)
 
     public DesktopDisplay Display { get; } = display;
     public Wallpaper? LastWallpaper { get; private set; }
+    public double NextWallpaperRetry { get; private set; } = double.PositiveInfinity;
     public string WallpaperStatus => wallpaperCharacters?.Status ?? "正在读取壁纸";
-    public bool Covered { get; set; }
+    public bool Covered { get; private set; }
     public bool Presenting { get; private set; } = true;
 
     public void Apply(SchoolConfiguration settings, bool initial = false)
@@ -30,13 +31,36 @@ internal sealed class DesktopSurface(DesktopDisplay display, DesktopLayer layer)
             windows[id].Dispose();
             windows.Remove(id);
         }
+        if (school.Sharks.Count == 0)
+        {
+            wallpaperCharacters = null;
+            LastWallpaper = null;
+            NextWallpaperRetry = double.PositiveInfinity;
+            ResetAnimationTiming();
+        }
     }
 
-    public void SetWallpaper(Wallpaper wallpaper, CharacterField characters)
+    public void SetCovered(bool covered)
     {
-        LastWallpaper = characters.Retry ? null : wallpaper;
+        if (Covered == covered) return;
+        Covered = covered;
+        ResetAnimationTiming();
+    }
+
+    public void ResetAnimationTiming()
+    {
+        next = last = sampleStart = measuredAt = 0;
+        frames = 0;
+    }
+
+    public void SetWallpaper(Wallpaper wallpaper, CharacterField characters, double now)
+    {
+        LastWallpaper = wallpaper;
+        NextWallpaperRetry = characters.Retry ? now + 30 : double.PositiveInfinity;
         wallpaperCharacters = characters;
     }
+
+    public bool CanAnimate(double now) => !Covered && wallpaperCharacters != null && now >= retryAt;
 
     public int? FramesPerSecond(double now) => now - measuredAt < 2.5 && measuredAt > 0 ? fps : null;
 
@@ -55,7 +79,7 @@ internal sealed class DesktopSurface(DesktopDisplay display, DesktopLayer layer)
         }
         else
         {
-            last = next = 0;
+            ResetAnimationTiming();
         }
 
         foreach (var shark in school.Sharks)

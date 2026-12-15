@@ -22,8 +22,9 @@ internal sealed class SwimmingShark(int id, Species species, float sizeVariation
     public float RestingDepth { get; } = restingDepth;
     public float DepthPhase { get; } = depthPhase;
     public Vector2 Position;
-    public float Heading, WanderHeading, NextWander, Speed, Phase, Depth, Alarm, TurnRate;
-    public float EscapeHeading, EscapeEnds, NextStartle, SizeMultiplier = 1;
+    public float Heading, WanderHeading, Speed, Phase, Depth, Alarm, TurnRate;
+    public float EscapeHeading, SizeMultiplier = 1;
+    public double NextWander, EscapeEnds, NextStartle;
     public bool NearCursor;
 
     public float Length(Vector2 size, float dpi)
@@ -35,13 +36,13 @@ internal sealed class SwimmingShark(int id, Species species, float sizeVariation
 
 internal sealed class SchoolMotion(Vector2 size, float dpi)
 {
-    private readonly record struct Chase(int Follower, int Leader, float End);
+    private readonly record struct Chase(int Follower, int Leader, double End);
     private readonly List<SwimmingShark> sharks = [];
     private readonly float[] lengths = new float[SchoolConfiguration.Capacity];
     private readonly float[] depths = new float[SchoolConfiguration.Capacity];
     private readonly Vector2[] predicted = new Vector2[SchoolConfiguration.Capacity];
     private int nextId;
-    private float elapsed, nextChase = 11;
+    private double elapsed, nextChase = 11;
     private Chase? chase;
     private bool reactsToCursor;
 
@@ -154,7 +155,7 @@ internal sealed class SchoolMotion(Vector2 size, float dpi)
                     shark.WanderHeading += Angle(shark.Heading - shark.WanderHeading) * Approach(dt, 2.4f);
             }
 
-            shark.Depth = Math.Clamp(shark.RestingDepth + .111f * MathF.Sin(shark.DepthPhase + elapsed * .22f),
+            shark.Depth = Math.Clamp(shark.RestingDepth + .111f * (float)Math.Sin(shark.DepthPhase + elapsed * .22),
                                      .045f, .94f);
             var pulse = .068f * MathF.Sin(MathF.Tau * shark.Phase);
             var speed = Cruise * shark.Style.Cruise * (1.13f - .42f * shark.Depth)

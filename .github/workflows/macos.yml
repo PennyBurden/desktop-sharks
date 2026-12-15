@@ -1,0 +1,31 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["macOS/**", ".github/workflows/macos.yml"]
+  pull_request:
+    paths: ["macOS/**", ".github/workflows/macos.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and verify the macOS package
+        run: |
+          mkdir -p dist
+          bundle="dist/桌面鲨鱼.app"
+          bash macOS/build.sh "$bundle"
+          /usr/bin/codesign --verify --strict "$bundle"
+          xcrun lipo "$bundle/Contents/MacOS/DesktopSharks" -verify_arch arm64 x86_64
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$bundle" dist/DesktopSharks-macOS.zip
+          /usr/bin/unzip -tq dist/DesktopSharks-macOS.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/DesktopSharks-macOS.zip
+          archive: false
+          if-no-files-found: error

@@ -56,32 +56,71 @@ final class TimerDisplayAnimation: NSObject, DisplayAnimation {
     @objc private func drawFrame() { frame(CACurrentMediaTime()) }
 }
 
-/// Checks window geometry at low frequency. The animation never observes
-/// clicks, keys or the contents of those windows.
+/// WindowServer replies arrive asynchronously so they cannot stall a frame.
 @MainActor
 final class DesktopPointer {
-    private var covered: [CGRect] = []
-    private var checkedAt: CFTimeInterval = -.infinity
+    private struct Snapshot {
+        let covered: [CGRect]
+        let primaryHeight: CGFloat
+        let capturedAt: CFTimeInterval
+    }
 
-    func visiblePoint() -> CGPoint? {
+    private static let windowQueue = DispatchQueue(label: "desktop-sharks.cursor-windows", qos: .userInitiated)
+    private let readBounds: @Sendable () -> [CGRect]?
+    private var snapshot: Snapshot?
+    private var lastRequest: CFTimeInterval = -.infinity
+    private var isReading = false
+    private var layoutRevision = 0
+
+    init(readBounds: @escaping @Sendable () -> [CGRect]? = { DesktopPointer.coveringWindows() }) {
+        self.readBounds = readBounds
+    }
+
+    func visiblePoint(in screen: CGRect) -> CGPoint? {
         let position = NSEvent.mouseLocation
+        guard screen.contains(position) else { return nil }
         let now = CACurrentMediaTime()
-        if now - checkedAt > 0.18 {
-            checkedAt = now
-            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] ?? []
-            covered = windows.compactMap { window in
-                guard let layer = window[kCGWindowLayer as String] as? Int,
-                      (0...Int(CGWindowLevelForKey(.overlayWindow))).contains(layer),
-                      (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.25,
-                      let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-                      rect.width > 16, rect.height > 12 else { return nil }
-                return rect
+        refreshIfNeeded(now: now)
+        guard let snapshot, now - snapshot.capturedAt < 0.54 else { return nil }
+        let quartz = CGPoint(x: position.x, y: snapshot.primaryHeight - position.y)
+        return snapshot.covered.contains(where: { $0.contains(quartz) }) ? nil : position
+    }
+
+    func invalidate() {
+        layoutRevision += 1
+        snapshot = nil
+        lastRequest = -.infinity
+    }
+
+    private func refreshIfNeeded(now: CFTimeInterval) {
+        guard !isReading, now - lastRequest >= 0.18 else { return }
+        isReading = true
+        lastRequest = now
+        let revision = layoutRevision
+        Self.windowQueue.async { [weak self, readBounds] in
+            let height = CGDisplayBounds(CGMainDisplayID()).height
+            let frames = readBounds()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isReading = false
+                guard revision == self.layoutRevision, let frames else { return }
+                self.snapshot = Snapshot(covered: frames, primaryHeight: height, capturedAt: now)
             }
         }
-        let height = CGDisplayBounds(CGMainDisplayID()).height
-        let quartz = CGPoint(x: position.x, y: height - position.y)
-        return covered.contains(where: { $0.contains(quartz) }) ? nil : position
+    }
+
+    private nonisolated static func coveringWindows() -> [CGRect]? {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return nil }
+        let overlay = Int(CGWindowLevelForKey(.overlayWindow))
+        return windows.compactMap { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int,
+                  (0...overlay).contains(layer),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.25,
+                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  rect.width > 16, rect.height > 12 else { return nil }
+            return rect
+        }
     }
 }

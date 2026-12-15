@@ -57,6 +57,8 @@ internal sealed class SettingsStore(string path)
     public static SettingsStore ForCurrentUser() => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopSharks", "settings.json"));
 
+    public bool HasSavedSettings => File.Exists(path);
+
     public SchoolConfiguration Load()
     {
         try

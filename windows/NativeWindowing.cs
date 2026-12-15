@@ -82,7 +82,13 @@ internal static class Native
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
-    internal static extern bool GetWindowRect(nint window, out Rect rect);
+    internal static extern bool IsZoomed(nint window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtr(nint window, int index);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint window, out Rect rect);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, uint attribute, out Rect rect, int size);
     [DllImport("user32.dll")]
     internal static extern bool ScreenToClient(nint window, ref Point point);
     [DllImport("user32.dll")]
@@ -116,6 +122,20 @@ internal static class Native
     internal static extern bool DeleteObject(nint handle);
     [DllImport("gdi32.dll")]
     internal static extern bool DeleteDC(nint dc);
+
+    internal static bool TryGetOpaqueWindowBounds(nint window, out Rect rect)
+    {
+        rect = default;
+        const int extendedStyle = -20;
+        const int layeredOrTransparent = 0x00080020;
+        const uint visibleFrame = 9;
+        if (window == 0 || !IsWindowVisible(window)
+            || (GetWindowLongPtr(window, extendedStyle) & layeredOrTransparent) != 0)
+            return false;
+
+        return DwmGetWindowAttribute(window, visibleFrame, out rect, Marshal.SizeOf<Rect>()) == 0
+            || GetWindowRect(window, out rect);
+    }
 }
 
 internal readonly record struct DesktopDisplay(string Name, Rectangle Bounds, float Scale, int RefreshRate, bool Primary)
